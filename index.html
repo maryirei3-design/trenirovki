@@ -130,6 +130,9 @@ input::-webkit-outer-spin-button,input::-webkit-inner-spin-button{-webkit-appear
 .cal .d.out{color:var(--muted);opacity:.45}
 .cal .d.w span{background:var(--accent);color:var(--accent-ink);border-radius:50%;width:38px;height:38px;display:grid;place-items:center}
 .cal .d.c span{box-shadow:inset 0 0 0 2px var(--accent);color:var(--accent);border-radius:50%;width:38px;height:38px;display:grid;place-items:center}
+input.bad-input{border-color:var(--bad);background:var(--bad-soft)}
+.pick{display:flex;flex-direction:column;gap:10px}
+.pick .chips{margin-top:2px}
 .cardio-item{border-top:1px solid var(--line);padding-top:10px;display:flex;flex-direction:column;gap:2px}
 .cardio-item .wt{margin-top:8px}
 .cal .d.p::after{content:"";position:absolute;bottom:1px;width:5px;height:5px;border-radius:50%;background:var(--ph-m)}
@@ -236,6 +239,7 @@ dedupePeriods();
 async function put(coll, obj){
   const arr = S[coll]; const i = arr.findIndex(x=>x.id===obj.id); if (i>=0) arr[i]=obj; else arr.push(obj);
   if (!ls.set(LKEY+":"+coll, arr)){ toast("Не сохранилось: память браузера заполнена"); throw new Error("quota"); }
+  if (coll === "workouts") rebuildEX();
   markDirty(coll); renderSoon();
 }
 async function del(coll, id){ S[coll] = S[coll].filter(x=>x.id!==id); ls.set(LKEY+":"+coll, S[coll]); markDirty(coll); renderSoon(); }
@@ -343,7 +347,19 @@ function renderSoon(){
 /* ---------- plan helpers ---------- */
 const PLAN = () => (S.plan && S.plan.days) ? S.plan : DEFAULT_PLAN;
 let EX = {};
-function rebuildEX(){ EX = {}; const P = PLAN().days; for (const d in DEFAULT_PLAN.days) for (const e of DEFAULT_PLAN.days[d].ex) EX[e.id] = {...e, day:d}; for (const d in P) for (const e of P[d].ex) EX[e.id] = {...e, day:d}; }
+// numbers typed by hand: "47,5" and "47.5" are the same; "" stays empty, junk gives null
+const parseNum = v => { const t = String(v ?? "").trim().replace(/\s/g, "").replace(",", "."); if (t === "") return ""; const x = +t; return isNaN(x) ? null : x; };
+const showNum = v => v === "" || v == null ? "" : String(v).replace(".", ",");
+// an exercise added by hand gets a stable id from its name, so the same name shares history and weight hints
+const customId = name => "c_" + [...name.trim().toLowerCase().replace(/\s+/g, " ")].reduce((h, ch) => (h * 31 + ch.codePointAt(0)) >>> 0, 7).toString(36);
+const CUSTOM_DEF = {sets:3, min:8, max:12, start:0, step:2.5, tip:"Своё упражнение: 3 подхода по 8–12, шаг 2,5 кг."};
+const customEx = (id, name) => ({...CUSTOM_DEF, id, name, day:"custom", custom:true});
+function rebuildEX(){
+  EX = {}; const P = PLAN().days;
+  for (const d in DEFAULT_PLAN.days) for (const e of DEFAULT_PLAN.days[d].ex) EX[e.id] = {...e, day:d};
+  for (const d in P) for (const e of P[d].ex) EX[e.id] = {...e, day:d};
+  for (const w of S.workouts) for (const e of (w.entries||[])) if (!EX[e.ex] && e.name) EX[e.ex] = customEx(e.ex, e.name);
+}
 rebuildEX();
 
 /* ---------- dates and cycle ---------- */
@@ -455,6 +471,7 @@ let anchor = todayISO();
 let progEx = "bridge";
 let confirmDel = null;
 let editP = null;
+let addOpen = false;
 // "today is cycle day N" → move the nearest period start to match, or start a new cycle
 let dcT = null;
 async function applyDC(dc, quiet){
@@ -483,7 +500,7 @@ const ARR_L = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
 const ARR_R = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>`;
 
 /* ---------- backups: reminder every 7 days ---------- */
-const APP_VERSION = "13 · 23.10";
+const APP_VERSION = "14 · 06.12";
 const BACKUP_DAYS = 7;
 let backupLater = false;
 function backupInfo(){
@@ -588,20 +605,23 @@ function vTrain(){
     <input class="note" id="feel-note" placeholder="Как ты? Пара слов перед разминкой" value="${esc(F.note)}">
   </section>`;
 
+  const dayIds = new Set((P[D.day]?.ex || []).map(x=>x.id));
   D.entries.forEach((e,i) => {
-    const ex = EX[e.ex] || {name:e.ex, sets:(e.reps||[]).length||1, min:0, max:99, step:2.5, tip:""};
+    if (!EX[e.ex] && e.name) EX[e.ex] = customEx(e.ex, e.name);
+    const ex = EX[e.ex] || {name:e.name||e.ex, sets:(e.reps||[]).length||1, min:0, max:99, step:2.5, tip:""};
+    const added = !D.custom && !dayIds.has(e.ex);
     const hh = history(e.ex).filter(x=>x.wid!==D.id), last = hh[hh.length-1], sg = suggest(ex);
     const done = e.reps.filter(r=>r!=="").length;
     h += `<section class="card" data-i="${i}">
       <div class="row between" style="align-items:flex-start;flex-wrap:nowrap">
-        <div style="min-width:0"><div class="ex-name">${esc(ex.name)}</div><div class="target">${ex.sets} × ${ex.min===ex.max?ex.min:ex.min+"–"+ex.max} · рабочая зона RPE 7–8</div></div>
+        <div style="min-width:0"><div class="ex-name">${esc(ex.name)}</div><div class="target">${ex.sets} × ${ex.min===ex.max?ex.min:ex.min+"–"+ex.max} · рабочая зона RPE 7–8${added?` · <span style="color:var(--accent)">добавлено${ex.custom?"":` из ${esc(P[ex.day]?.title||"плана")}`}</span>`:""}</div></div>
         <span data-pill>${headPill(e, ex)}</span>
       </div>
       ${ex.tip?`<div class="tip">${esc(ex.tip)}</div>`:""}
-      <div class="last">${last?`<span>${fmt(last.date)}: <b class="num" style="font-weight:500">${last.w} кг × ${last.reps.join("/")}</b>${last.rpe!==""&&last.rpe!=null?` · RPE ${last.rpe}`:""}</span>`:`<span>Ещё не делала</span>`}${D.id?"":`<span class="muted">${esc(sg.why)}</span>`}</div>
+      <div class="last">${last?`<span>${fmt(last.date)}: <b class="num" style="font-weight:500">${showNum(last.w)} кг × ${last.reps.join("/")}</b>${last.rpe!==""&&last.rpe!=null?` · RPE ${last.rpe}`:""}</span>`:`<span>Ещё не делала</span>`}${D.id?"":`<span class="muted">${esc(sg.why)}</span>`}</div>
       <div class="wt">
         <button class="circ" data-act="w-" aria-label="Минус ${ex.step} кг">−</button>
-        <input type="number" inputmode="decimal" step="0.25" id="w-${i}" data-f="w" value="${e.w}" aria-label="Вес, кг">
+        <input type="text" inputmode="decimal" autocomplete="off" id="w-${i}" data-f="w" value="${showNum(e.w)}" aria-label="Вес, кг">
         <button class="circ" data-act="w+" aria-label="Плюс ${ex.step} кг">+</button>
         <span class="muted">кг</span>
       </div>
@@ -609,13 +629,26 @@ function vTrain(){
       <div class="chips"><span class="lbl">RPE</span>${[6,7,7.5,8,8.5,9,9.5,10].map(v=>`<button class="chip" data-act="rpe" data-v="${v}" aria-pressed="${n(e.rpe)===v}">${v}</button>`).join("")}</div>
       <div class="chips" role="group" aria-label="Как прошло"><span class="lbl">Как прошло?</span>${ISSUES.map(([k,l])=>`<button class="chip ${k?"bad":""}" data-act="issue" data-v="${k}" aria-pressed="${issueOf(e)===k}">${l}</button>`).join("")}</div>
       <input class="note" id="n-${i}" data-f="note" placeholder="Ощущения (отдельно от RPE)" value="${esc(e.note)}">
+      ${added?`<div class="row" style="margin-top:6px;gap:16px"><button class="link" data-act="set+">+ подход</button><button class="link" data-act="ex-del" style="color:var(--muted)">Убрать упражнение</button></div>`:""}
     </section>`;
   });
+  if (!only) h += addOpen ? pickerCard(D) : `<button class="ghost" data-act="ex-open" style="align-self:flex-start">+ Добавить упражнение</button>`;
   h += cardioCard(D);
   h += `<button class="primary" data-act="save">${D.id?"Сохранить изменения":(only?"Сохранить кардио":"Сохранить тренировку")}</button>`;
   if (D.id) h += `<button class="ghost" data-act="cancel-edit" style="align-self:center">Отменить правку</button>`;
   h += `<p class="muted small" style="margin:0 4px">Черновик хранится в этом браузере, пока ты не сохранишь. «↑ добавить вес» загорается, когда все подходы на верхней границе и RPE не выше 8.</p></div>`;
   return h;
+}
+function pickerCard(D){
+  const P = PLAN().days, have = new Set(D.entries.map(e=>e.ex));
+  const groups = Object.keys(P).map(k => [`${P[k].title} · ${P[k].sub}`, P[k].ex.filter(x=>!have.has(x.id))]).filter(g=>g[1].length);
+  const mine = Object.values(EX).filter(x=>x.custom && !have.has(x.id));
+  if (mine.length) groups.push(["Свои", mine]);
+  return `<section class="card pick" id="picker">
+    <div class="goal"><h2>Добавить упражнение</h2><button class="link" data-act="ex-close" style="color:var(--muted)">Закрыть</button></div>
+    ${groups.map(([t,list])=>`<div><div class="small muted">${esc(t)}</div><div class="chips">${list.map(x=>`<button class="chip" data-act="ex-add" data-id="${esc(x.id)}">${esc(x.name)}</button>`).join("")}</div></div>`).join("")}
+    <div><div class="small muted">Своё упражнение</div><div class="row" style="margin-top:4px"><input type="text" id="ex-custom" placeholder="Например, «Выпады в Смите»" autocomplete="off" style="flex:1;min-width:180px"><button class="ghost" data-act="ex-add-custom" style="border-color:var(--accent);color:var(--accent)">Добавить</button></div></div>
+  </section>`;
 }
 function cardioCard(D){
   const only = D.day === "cardio", list = D.cardio, total = list.reduce((sum,c)=>sum+(n(c.min)||0), 0);
@@ -754,7 +787,7 @@ function vProgress(){
         <select id="prog-ex" aria-label="Упражнение">${ids.map(id=>`<option value="${id}" ${id===progEx?"selected":""}>${esc(EX[id]?.name||id)}</option>`).join("")}</select></div>
       ${lineChart(h.filter(p=>n(p.w)!=null).map(p=>({x:new Date(p.date).getTime(), y:+p.w, lbl:fmt(p.date), c: signal(p,EX[p.ex])==="down"?"var(--bad)":signal(p,EX[p.ex])==="up"?"var(--good)":"var(--accent)"})), {label:"Рабочий вес по датам"})}
       <div class="tablewrap"><table><thead><tr><th>Дата</th><th>Фаза</th><th class="r">Вес</th><th>Повторы</th><th class="r">RPE</th><th>Сигнал</th></tr></thead><tbody>
-      ${h.slice().reverse().map(p=>{const c=cycleOn(p.date); return `<tr><td class="num">${fmt(p.date)}</td><td>${c?`<span class="ph" style="--c:${PH[c.phase].c}">${c.dc}</span>`:"—"}</td><td class="r num">${p.w}</td><td class="num">${(p.reps||[]).join("/")}</td><td class="r num">${p.rpe===""||p.rpe==null?"—":p.rpe}</td><td>${pill(signal(p,EX[p.ex]))}</td></tr>`}).join("") || `<tr><td colspan="6" class="muted">Записей пока нет</td></tr>`}
+      ${h.slice().reverse().map(p=>{const c=cycleOn(p.date); return `<tr><td class="num">${fmt(p.date)}</td><td>${c?`<span class="ph" style="--c:${PH[c.phase].c}">${c.dc}</span>`:"—"}</td><td class="r num">${showNum(p.w)}</td><td class="num">${(p.reps||[]).join("/")}</td><td class="r num">${p.rpe===""||p.rpe==null?"—":p.rpe}</td><td>${pill(signal(p,EX[p.ex]))}</td></tr>`}).join("") || `<tr><td colspan="6" class="muted">Записей пока нет</td></tr>`}
       </tbody></table></div>
     </section>
     <section class="card">
@@ -812,10 +845,10 @@ function vCycle(){
       </tbody></table></div>
       <div class="form">
         <label>Дата<input type="date" id="m-date" value="${todayISO()}"></label>
-        <label>Талия, см<input type="number" inputmode="decimal" id="m-waist"></label>
-        <label>Бёдра, см<input type="number" inputmode="decimal" id="m-hips"></label>
-        <label>Бедро, см<input type="number" inputmode="decimal" id="m-thigh"></label>
-        <label>Грудь, см<input type="number" inputmode="decimal" id="m-chest"></label>
+        <label>Талия, см<input type="text" inputmode="decimal" autocomplete="off" id="m-waist"></label>
+        <label>Бёдра, см<input type="text" inputmode="decimal" autocomplete="off" id="m-hips"></label>
+        <label>Бедро, см<input type="text" inputmode="decimal" autocomplete="off" id="m-thigh"></label>
+        <label>Грудь, см<input type="text" inputmode="decimal" autocomplete="off" id="m-chest"></label>
       </div>
       <button class="ghost" data-act="add-measure" style="align-self:flex-start">Добавить замер</button>
       <p class="muted small" style="margin:0">На 5–10 день цикла, утром. Фото в тот же день, тот же свет и позы.</p>
@@ -865,7 +898,7 @@ function exportRows(){
     trainings.push([w.date, w.day, c?.dc??"", c?PH[c.phase].name:"", F.energy??"", F.mood??"", F.sleep??"", F.sore??"", F.stress??"", fl(w), F.note||"", Math.round(tonnage(w)), p!=null?Math.round(p):"", cardioMin(w)||""]);
     for (const cr of (w.cardio||[])) cardioRows.push([w.date, c?.dc??"", c?PH[c.phase].name:"", w.day, cardioType(cr.type)[1], n(cr.min)??"", n(cr.hr)??"", ZONES.find(z=>z[0]===cr.zone)?.[1]||"", cr.note||""]);
     for (const e of (w.entries||[])){ const v = e1rm(e), b = best[histKey(e.ex)], s = signal(e,EX[e.ex]);
-      exRows.push([w.date, c?.dc??"", c?PH[c.phase].name:"", w.day, EX[e.ex]?.name||e.ex, n(e.w)??"", (e.reps||[]).join("/"), e.rpe??"", ISSUE_TXT[issueOf(e)], v?+v.toFixed(1):"", v&&b?Math.round(v/b*100):"", s?SIG[s][1]:"", e.note||""]); }
+      exRows.push([w.date, c?.dc??"", c?PH[c.phase].name:"", w.day, EX[e.ex]?.name||e.name||e.ex, n(e.w)??"", (e.reps||[]).join("/"), e.rpe??"", ISSUE_TXT[issueOf(e)], v?+v.toFixed(1):"", v&&b?Math.round(v/b*100):"", s?SIG[s][1]:"", e.note||""]); }
   }
   const phase = [["Фаза","Тренировок","Сила, % от лучшего","Энергия ср.","Настроение ср.","Крепатура ср."]];
   for (const k of ["m","f","o","l"]){ const sel = ws.filter(w=>cycleOn(w.date)?.phase===k); const pv = sel.map(w=>perf(w,best)).filter(v=>v!=null); const f = key => { const a = sel.map(w=>w.feel?.[key]).filter(v=>v!=null); return a.length?+avg(a).toFixed(1):""; };
@@ -919,7 +952,7 @@ view.addEventListener("input", e => {
   }
   const card = el.closest("[data-i]"); if (!card || !draft) return;
   const en = draft.entries[+card.dataset.i], ex = EX[en.ex] || {max:99, sets:en.reps.length};
-  if (el.dataset.f === "w") en.w = el.value === "" ? "" : +el.value;
+  if (el.dataset.f === "w"){ const v = parseNum(el.value); if (v !== null) en.w = v; el.classList.toggle("bad-input", v === null); }
   if (el.dataset.f === "r"){ en.reps[+el.dataset.j] = el.value === "" ? "" : +el.value; el.classList.toggle("hit", n(el.value)!=null && +el.value >= ex.max); card.querySelector("[data-pill]").innerHTML = headPill(en, ex); }
   if (el.dataset.f === "note") en.note = el.value;
   saveDraft();
@@ -937,6 +970,8 @@ view.addEventListener("click", async e => {
       // switching the day keeps the date, wellbeing, cardio and the record being edited
       const old = draft; newDraft(b.dataset.day, old.date);
       draft.id = old.id; draft.feel = old.feel;
+      if (b.dataset.day !== "cardio") for (const e of old.entries) if (e.added && !draft.entries.some(x=>x.ex===e.ex)) draft.entries.push(e);
+      addOpen = false;
       if (old.cardio && !cardioUntouched(old)) draft.cardio = old.cardio;
       saveDraft(); render();
     }
@@ -953,11 +988,31 @@ view.addEventListener("click", async e => {
     if (act === "c-del") draft.cardio.splice(i, 1);
     saveDraft(); render(); return;
   }
+  if (act === "ex-open"){ addOpen = true; render(); document.getElementById("picker")?.scrollIntoView({block:"start"}); return; }
+  if (act === "ex-close"){ addOpen = false; render(); return; }
+  if (act === "ex-add" || act === "ex-add-custom"){
+    let id = b.dataset.id;
+    if (act === "ex-add-custom"){
+      const name = document.getElementById("ex-custom").value.trim().replace(/\s+/g, " ");
+      if (!name){ toast("Впиши название упражнения"); return; }
+      const same = Object.values(EX).find(x => x.name.toLowerCase() === name.toLowerCase());
+      id = same ? same.id : customId(name);
+      if (!EX[id]) EX[id] = customEx(id, name);
+    }
+    if (draft.entries.some(e=>e.ex===id)){ toast("Это упражнение уже есть в тренировке"); return; }
+    const ex = EX[id];
+    draft.entries.push({ex:id, ...(ex.custom?{name:ex.name}:{}), w: suggest(ex).w, reps:Array(ex.sets).fill(""), rpe:"", pain:false, note:"", added:true});
+    addOpen = false; saveDraft(); render();
+    document.querySelector(`[data-i="${draft.entries.length-1}"]`)?.scrollIntoView({block:"center"});
+    toast(`Добавлено: ${ex.name}`); return;
+  }
   if (act === "c-add"){ draft.cardio.push(newCardio()); saveDraft(); render(); document.getElementById("cardio")?.scrollIntoView({block:"center"}); return; }
   const card = b.closest("[data-i]");
   if (card){
     const en = draft.entries[+card.dataset.i], ex = EX[en.ex] || {step:2.5, max:99, sets:en.reps.length};
-    if (act === "w+" || act === "w-"){ const st = ex.step || 1; en.w = Math.max(0, +((+en.w||0) + (act==="w+"?st:-st)).toFixed(2)); card.querySelector('[data-f="w"]').value = en.w; saveDraft(); return; }
+    if (act === "w+" || act === "w-"){ const st = ex.step || 1; en.w = Math.max(0, +((+en.w||0) + (act==="w+"?st:-st)).toFixed(2)); const wi = card.querySelector('[data-f="w"]'); wi.value = showNum(en.w); wi.classList.remove("bad-input"); saveDraft(); return; }
+    if (act === "set+"){ en.reps.push(""); saveDraft(); render(); return; }
+    if (act === "ex-del"){ draft.entries.splice(+card.dataset.i, 1); saveDraft(); render(); return; }
     if (act === "rpe"){ en.rpe = +b.dataset.v === n(en.rpe) ? "" : +b.dataset.v; card.querySelectorAll('[data-act="rpe"]').forEach(c=>c.setAttribute("aria-pressed", +c.dataset.v===n(en.rpe))); card.querySelector("[data-pill]").innerHTML = headPill(en, ex); saveDraft(); return; }
     if (act === "issue"){ en.issue = b.dataset.v; en.pain = !!en.issue; card.querySelectorAll('[data-act="issue"]').forEach(c=>c.setAttribute("aria-pressed", c.dataset.v===en.issue)); card.querySelector("[data-pill]").innerHTML = headPill(en, ex); saveDraft(); return; }
   }
@@ -967,7 +1022,7 @@ view.addEventListener("click", async e => {
   if (act === "r-prev" || act === "r-next"){ const k = act==="r-prev"?-1:1; if (range==="week") anchor = addDays(anchor, 7*k); else { const d = new Date(anchor+"T12:00:00"); d.setDate(1); d.setMonth(d.getMonth()+k); anchor = d.toISOString().slice(0,10); } render(); return; }
   if (act === "save"){
     const D = draft;
-    const entries = D.entries.filter(en => en.reps.some(r=>r!=="")).map(en => ({ex:en.ex, w:en.w===""?0:en.w, reps:en.reps.filter(r=>r!==""), rpe:en.rpe, pain:!!issueOf(en), issue:issueOf(en), note:en.note||""}));
+    const entries = D.entries.filter(en => en.reps.some(r=>r!=="")).map(en => ({ex:en.ex, ...(EX[en.ex]?.custom ? {name:EX[en.ex].name} : {}), w:en.w===""?0:en.w, reps:en.reps.filter(r=>r!==""), rpe:en.rpe, pain:!!issueOf(en), issue:issueOf(en), note:en.note||""}));
     const cardio = (D.cardio||[]).filter(cr => n(cr.min) > 0).map(cr => ({type:cr.type, min:+cr.min, hr:n(cr.hr), zone:cr.zone||"", note:cr.note||""}));
     if (D.day === "cardio" && !cardio.length){ toast("Впиши минуты кардио"); return; }
     if (!entries.length && !cardio.length){ toast("Впиши повторы или минуты кардио"); return; }
@@ -998,7 +1053,7 @@ view.addEventListener("click", async e => {
   if (act === "del-m"){ confirmDel = null; await del("measures", b.dataset.id); return; }
   if (act === "add-period"){ const v = document.getElementById("p-date").value; if (v && !starts().includes(v)){ await put("periods", {id:newId("p"), date:v}); toast("Начало цикла добавлено"); } return; }
   if (act === "add-measure"){
-    const g = id => { const v = document.getElementById(id).value; return v===""?null:+v; };
+    const g = id => { const v = parseNum(document.getElementById(id).value); return v === "" || v === null ? null : v; };
     const m = {id:newId("m"), date:document.getElementById("m-date").value, waist:g("m-waist"), hips:g("m-hips"), thigh:g("m-thigh"), chest:g("m-chest")};
     if (!m.date || [m.waist,m.hips,m.thigh,m.chest].every(v=>v==null)){ toast("Впиши дату и хотя бы один обхват"); return; }
     await put("measures", m); toast("Замер добавлен"); return;
